@@ -42,6 +42,10 @@ class MainActivity : AppCompatActivity() {
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var fileChooserMultiple = false
     private lateinit var fileChooserLauncher: ActivityResultLauncher<Intent>
+    // <input capture>: open the camera directly instead of the picker.
+    private lateinit var takePictureLauncher: ActivityResultLauncher<Uri>
+    private lateinit var cameraPermissionLauncher: ActivityResultLauncher<String>
+    private var captureUri: Uri? = null
 
 
     private var selectedTabIndex = 0
@@ -74,6 +78,20 @@ class MainActivity : AppCompatActivity() {
         ) { result ->
             fileUploadCallback?.onReceiveValue(pickedUris(result.resultCode, result.data))
             fileUploadCallback = null
+        }
+        takePictureLauncher = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+            val uri = captureUri
+            fileUploadCallback?.onReceiveValue(if (ok && uri != null) arrayOf(uri) else null)
+            fileUploadCallback = null
+            captureUri = null
+        }
+        cameraPermissionLauncher = registerForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            if (granted) launchCamera() else {
+                fileUploadCallback?.onReceiveValue(null)
+                fileUploadCallback = null
+            }
         }
 
         setContentView(R.layout.activity_main)
@@ -275,6 +293,18 @@ class MainActivity : AppCompatActivity() {
                 fileUploadCallback = filePathCallback
                 fileChooserMultiple = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
 
+                // <input accept="image/*" capture> → straight to the camera.
+                val accepts = fileChooserParams?.acceptTypes.orEmpty().filter { it.isNotBlank() }
+                val wantsImage = accepts.isEmpty() || accepts.any { it.startsWith("image") }
+                if (fileChooserParams?.isCaptureEnabled == true && wantsImage) {
+                    val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                        this@MainActivity, android.Manifest.permission.CAMERA
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    if (granted) launchCamera()
+                    else cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
+                    return true
+                }
+
                 val intent = fileChooserParams?.createIntent()
                     ?: Intent(Intent.ACTION_GET_CONTENT).apply {
                         type = "*/*"
@@ -456,6 +486,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ─── Helpers ───────────────────────────────────────────────────────────────
+
+    /** Takes a photo into the app cache and hands it to the waiting file input. */
+    private fun launchCamera() {
+        try {
+            val dir = java.io.File(cacheDir, "web_files").apply { mkdirs() }
+            val file = java.io.File(dir, "capture_${System.currentTimeMillis()}.jpg")
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                this, "$packageName.webfiles", file
+            )
+            captureUri = uri
+            takePictureLauncher.launch(uri)
+        } catch (e: Exception) {
+            captureUri = null
+            fileUploadCallback?.onReceiveValue(null)
+            fileUploadCallback = null
+        }
+    }
 
     /**
      * Files picked for <input type="file">. Multi-select pickers (e.g. the Android
